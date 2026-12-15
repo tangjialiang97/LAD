@@ -1,41 +1,11 @@
-from tkinter import N
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from models.encoder import Model as encoder
 from models.encoder_img import Model as encoder_img
 import random
 from models.utils import BilinearOrthogonalProjector as bop
+from models.fusion import cal_similarity
 
-def cal_similarity(x, y, delay=3):
-
-    if x.shape != y.shape:
-            raise ValueError("输入张量x和y的形状必须相同。")
-
-    batch_size, seq_len, feature_dim = x.shape
-    
-    correlations_per_delay = []
-
-    for p in range(delay + 1):
-  
-        shifted_x = x[:, p:, :]
-        
-        aligned_y = y[:, :seq_len - p, :]
-        
-        product = shifted_x * aligned_y
-        
-       
-        correlation_at_p = torch.sum(product, dim=1)
-        
-        correlations_per_delay.append(correlation_at_p)
-
-    
-    stacked_correlations = torch.stack(correlations_per_delay, dim=0)
-
-    
-    max_correlation, _ = torch.max(stacked_correlations, dim=0)
-    
-    return max_correlation.unsqueeze(1)  # (batch_size, 1, feature_dim)
 
 class Model(nn.Module):
     def __init__(self, args, args_img, args_weather):
@@ -55,10 +25,13 @@ class Model(nn.Module):
   
         
     def forward(self, x_ts, x_img_h, x_img_f, x_weather_h, x_weather_f, used_data=None):
+        # Raw frames need BOP. Pre-serialized inputs already have a feature axis.
+        if x_img_h.ndim == 4:
+            x_img_h = self.bop_img(x_img_h)
         if self.is_training:
             x_ts_f_pred = self.branch_ts(x_ts)
 
-            x_img_f_pred = self.branch_img(self.bop_img(x_img_h))
+            x_img_f_pred = self.branch_img(x_img_h)
             x_img_f_pred = self.img_projection(x_img_f_pred)
             
             x_weather_f_pred = self.branch_weather(x_weather_h)
@@ -68,12 +41,12 @@ class Model(nn.Module):
             sim_weather_ts = cal_similarity(x_weather_f_pred, x_ts_f_pred)  # (batch_size, 1, feature_dim)
             
             
-            if random.random() < self.modality_dropout_rate:
+            if self.training and random.random() < self.modality_dropout_rate:
                 x_img_f_pred = torch.zeros_like(x_img_f_pred)
                 drop_img = torch.tensor(0.0, device=x_ts_f_pred.device)
             else:
                 drop_img = torch.tensor(1.0, device=x_ts_f_pred.device)
-            if random.random() < self.modality_dropout_rate:
+            if self.training and random.random() < self.modality_dropout_rate:
                 x_weather_f_pred = torch.zeros_like(x_weather_f_pred)
                 drop_weather = torch.tensor(0.0, device=x_ts_f_pred.device)
             else:

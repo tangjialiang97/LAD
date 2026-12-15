@@ -289,7 +289,11 @@ class TwoStageAttentionLayer(nn.Module):
 
         # Cross Dimension Stage: use a small set of learnable vectors to aggregate and distribute messages to build the D-to-D connection
         dim_send = rearrange(dim_in, '(b ts_d) seg_num d_model -> (b seg_num) ts_d d_model', b=batch)
-        batch_router = repeat(self.router, 'seg_num factor d_model -> (repeat seg_num) factor d_model', repeat=batch)
+        # Auxiliary encoders share a registered router bank across input lengths.
+        seg_num = x.size(2)
+        if seg_num > self.router.size(0):
+            raise ValueError(f"Got {seg_num} segments, router capacity is {self.router.size(0)}")
+        batch_router = repeat(self.router[:seg_num], 'seg_num factor d_model -> (repeat seg_num) factor d_model', repeat=batch)
         dim_buffer, attn = self.dim_sender(batch_router, dim_send, dim_send, attn_mask=None, tau=None, delta=None)
         dim_receive, attn = self.dim_receiver(dim_send, dim_buffer, dim_buffer, attn_mask=None, tau=None, delta=None)
         dim_enc = dim_send + self.dropout(dim_receive)

@@ -51,7 +51,7 @@ class Model(nn.Module):
         self.pad_out_len = ceil(1.0 * configs.pred_len / self.seg_len) * self.seg_len
         self.dec_seg_num = self.pad_out_len // self.seg_len
 
-        self.max_seg_num = 200 
+        self.max_seg_num = 200
         self.enc_pos_embedding = nn.Parameter(
             torch.randn(1, configs.enc_in, self.max_seg_num, configs.d_model)
         )
@@ -82,9 +82,10 @@ class Model(nn.Module):
                 for l in range(configs.e_layers + 1)
             ],
         )
-
-
         self.configs = configs
+        # Register once, before optimizer creation. Each scale slices its routers
+        # to the current input length, just like the positional embeddings.
+        self.encoder = self._create_encoder(self.max_seg_num)
 
     def _create_encoder(self, in_seg_num):
         return Encoder(
@@ -100,6 +101,11 @@ class Model(nn.Module):
     def forecast(self, x_enc, seq_len=None, return_intermediates=False):
         if seq_len is None:
             seq_len = x_enc.shape[1]
+        if seq_len != x_enc.shape[1] or not 1 <= seq_len <= self.max_seg_num * self.seg_len:
+            raise ValueError(
+                f"Expected seq_len to match the input length ({x_enc.shape[1]}) "
+                f"and be in [1, {self.max_seg_num * self.seg_len}], got {seq_len}"
+            )
         
         x_enc, n_vars, seg_num = self.enc_value_embedding(x_enc.permute(0, 2, 1), seq_len)
         x_enc = rearrange(x_enc, '(b d) seg_num d_model -> b d seg_num d_model', d=n_vars)
@@ -108,12 +114,7 @@ class Model(nn.Module):
         x_enc += pos_enc
         x_enc = self.pre_norm(x_enc)
         
-        encoder = self._create_encoder(seg_num)
-        
-        if torch.cuda.is_available() and x_enc.is_cuda:
-            encoder = encoder.cuda()
-            
-        enc_out, attns = encoder(x_enc)
+        enc_out, _ = self.encoder(x_enc)
 
         dec_in = repeat(self.dec_pos_embedding, 'b ts_d l d -> (repeat b) ts_d l d', repeat=x_enc.shape[0])
         
@@ -143,4 +144,3 @@ class Model(nn.Module):
         else:
             dec_out = self.forecast(x_enc, seq_len)
             return dec_out[:, -self.pred_len:, :]  # [B, pred_len, D]
-            

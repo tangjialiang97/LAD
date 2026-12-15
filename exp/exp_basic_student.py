@@ -1,6 +1,6 @@
 import os
 import torch
-from models import WPMixer, MultiPatchFormer, MTS, MTS_img, MTS_3, MTS_31, MTS_31F
+from models import MTS_31, MTS_31F
 
 
 
@@ -8,9 +8,6 @@ class Exp_Basic(object):
     def __init__(self, args):
         self.args = args
         self.model_dict = {
-            'MTS': MTS,
-            'MTS_img': MTS_img,
-            'MTS_3': MTS_3,
             'MTS_31': MTS_31,
             'MTS_31F': MTS_31F,
         }

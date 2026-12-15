@@ -11,11 +11,12 @@ python -u run_teacher.py \
   --model_id Folsom_$seq_len'_'24 \
   --model $model_name \
   --data Folsom \
+  --img_feature_dim 512 \
   --features M \
   --seq_len $seq_len \
   --pred_len 24 \
   --e_layers 2 \
-  --d_layers 1 \
+  --d_layers 3 \
   --factor 3 \
   --enc_in 42 \
   --dec_in 42 \

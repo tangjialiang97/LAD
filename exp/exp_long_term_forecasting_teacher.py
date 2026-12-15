@@ -9,7 +9,6 @@ import os
 import time
 import warnings
 import numpy as np
-from utils.dtw_metric import dtw, accelerated_dtw
 from models.utils import loss_function
 warnings.filterwarnings('ignore')
 
@@ -33,7 +32,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         return data_set, data_loader
 
     def _select_optimizer(self):
-        model_optim = optim.Adam(self.model.parameters(), lr=self.args.learning_rate)
+        model_optim = optim.Adam(self.model.parameters(), lr=self.args.learning_rate,
+                                 weight_decay=self.args.weight_decay)
         return model_optim
 
     def _select_criterion(self):
@@ -74,10 +74,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 outputs = outputs[:, -self.args.pred_len:, f_dim:]
                 batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
 
-                pred = outputs.detach().cpu()
-                true = batch_y.detach().cpu()
-
-                loss = criterion(pred, true, self.model)
+                loss = criterion(outputs, batch_y, self.model)
 
                 total_loss.append(loss.item())
         total_loss = np.average(total_loss)
@@ -252,6 +249,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         # dtw calculation
         if self.args.use_dtw:
+            from utils.dtw_metric import accelerated_dtw
             dtw_list = []
             manhattan_distance = lambda x, y: np.abs(x - y)
             for i in range(preds.shape[0]):

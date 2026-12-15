@@ -148,10 +148,11 @@ class inter_causal_kd(nn.Module):
         batch_size, seq_len, feature_dim = ts.shape
 
         if self.contrast_type == 'instance':
-            # 展平所有特征
-            ts_flat = ts.reshape(-1, feature_dim)  # [batch_size * seq_len, feature_dim]
-            img_flat = img.reshape(-1, feature_dim)  # [batch_size * seq_len, feature_dim]
-            perturb_img_flat = perturb_img.reshape(-1, feature_dim)  # [batch_size * seq_len, feature_dim]
+            # One trajectory per example for V=1, one vector per step otherwise.
+            width = seq_len if feature_dim == 1 else feature_dim
+            ts_flat = ts.reshape(-1, width)
+            img_flat = img.reshape(-1, width)
+            perturb_img_flat = perturb_img.reshape(-1, width)
             
             # L2归一化
             ts_flat = F.normalize(ts_flat, dim=1)
@@ -159,17 +160,15 @@ class inter_causal_kd(nn.Module):
             perturb_img_flat = F.normalize(perturb_img_flat, dim=1)
             
             # 计算相似度
-            # 正对：ts与img的相似度 [batch_size * seq_len, batch_size * seq_len]
+            # Each similarity matrix has shape [K, K], K = B or B*T.
             pos_similarity = torch.matmul(ts_flat, img_flat.T) / self.temperature
             
-            # 负对：ts与perturb_img的相似度 [batch_size * seq_len, batch_size * seq_len]
             neg_similarity = torch.matmul(ts_flat, perturb_img_flat.T) / self.temperature
             
-            # 构建对比学习的logits：[N, 2*N]，其中前N个是正样本，后N个是负样本
-            num_samples = batch_size * seq_len
+            num_samples = ts_flat.size(0)
             logits = torch.cat([pos_similarity, neg_similarity], dim=1)
             
-            # 标签：对于每个样本，对应的正样本在前N个位置中
+            # The paired teacher occupies the diagonal of the first K columns.
             labels = torch.arange(num_samples, device=ts.device)
             
             # 计算对比损失

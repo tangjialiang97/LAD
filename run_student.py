@@ -2,8 +2,6 @@ import argparse
 import os
 import torch
 import torch.backends
-from exp.exp_long_term_forecasting_student import Exp_Long_Term_Forecast
-from utils.print_args import print_args
 import random
 import numpy as np
 import copy
@@ -14,7 +12,7 @@ if __name__ == '__main__':
     torch.manual_seed(fix_seed)
     np.random.seed(fix_seed)
 
-    parser = argparse.ArgumentParser(description='Teacher Network Training for Multi-Modal Time Series Forecasting')
+    parser = argparse.ArgumentParser(description='Student Network Training for Multi-Modal Time Series Forecasting')
 
     # basic config
     parser.add_argument('--task_name', type=str, default='long_term_forecast',
@@ -28,7 +26,7 @@ if __name__ == '__main__':
     parser.add_argument('--data', type=str, default='Folsom', help='dataset type')
     parser.add_argument('--root_path', type=str, default='./data/Folsom/', help='root path of the data file')
     parser.add_argument('--data_path', type=str, default='Target_intra-hour.csv', help='data file')
-    parser.add_argument('--features', type=str, default='MS',
+    parser.add_argument('--features', type=str, default='M',
                         help='forecasting task, options:[M, S, MS]; M:multivariate predict multivariate, S:univariate predict univariate, MS:multivariate predict univariate')
     parser.add_argument('--target', type=str, default='ghi_5min', help='target feature in S or MS task')
     parser.add_argument('--freq', type=str, default='5t',
@@ -36,20 +34,20 @@ if __name__ == '__main__':
     parser.add_argument('--checkpoints', type=str, default='./checkpoints/', help='location of model checkpoints')
 
     # forecasting task
-    parser.add_argument('--seq_len', type=int, default=216, help='input sequence length (18 hours * 12 points/hour)')
-    parser.add_argument('--label_len', type=int, default=36, help='start token length (3 hours * 12 points/hour)')
-    parser.add_argument('--pred_len', type=int, default=72, help='prediction sequence length (6 hours * 12 points/hour)')
+    parser.add_argument('--seq_len', type=int, default=48, help='input sequence length')
+    parser.add_argument('--label_len', type=int, default=0, help='start token length')
+    parser.add_argument('--pred_len', type=int, default=24, help='prediction sequence length')
 
     # model define
     parser.add_argument('--enc_in', type=int, default=42, help='encoder input size (time series features)')
     parser.add_argument('--dec_in', type=int, default=42, help='decoder input size (time series features)')
     parser.add_argument('--c_out', type=int, default=42, help='output size (time series features)')
-    parser.add_argument('--d_model', type=int, default=512, help='dimension of model')
+    parser.add_argument('--d_model', type=int, default=256, help='dimension of model')
     parser.add_argument('--n_heads', type=int, default=8, help='num of heads')
-    parser.add_argument('--e_layers', type=int, default=3, help='num of encoder layers')
-    parser.add_argument('--d_layers', type=int, default=2, help='num of decoder layers')
-    parser.add_argument('--d_ff', type=int, default=2048, help='dimension of fcn')
-    parser.add_argument('--factor', type=int, default=1, help='attn factor')
+    parser.add_argument('--e_layers', type=int, default=2, help='num of encoder layers')
+    parser.add_argument('--d_layers', type=int, default=3, help='num of decoder layers')
+    parser.add_argument('--d_ff', type=int, default=512, help='dimension of fcn')
+    parser.add_argument('--factor', type=int, default=3, help='attn factor')
     parser.add_argument('--dropout', type=float, default=0.1, help='dropout')
     parser.add_argument('--embed', type=str, default='timeF',
                         help='time features encoding, options:[timeF, fixed, learned]')
@@ -63,17 +61,31 @@ if __name__ == '__main__':
     # optimization
     parser.add_argument('--num_workers', type=int, default=4, help='data loader num workers')
     parser.add_argument('--itr', type=int, default=1, help='experiments times')
-    parser.add_argument('--train_epochs', type=int, default=20, help='train epochs')
-    parser.add_argument('--batch_size', type=int, default=16, help='batch size of train input data')
-    parser.add_argument('--patience', type=int, default=5, help='early stopping patience')
-    parser.add_argument('--learning_rate', type=float, default=0.0001, help='optimizer learning rate')
+    parser.add_argument('--train_epochs', type=int, default=10, help='train epochs')
+    parser.add_argument('--batch_size', type=int, default=64, help='batch size of train input data')
+    parser.add_argument('--patience', type=int, default=3, help='early stopping patience')
+    parser.add_argument('--learning_rate', type=float, default=0.001, help='optimizer learning rate')
+    parser.add_argument('--weight_decay', type=float, default=0.05, help='Adam weight decay')
     parser.add_argument('--des', type=str, default='teacher_multimodal', help='exp description')
     parser.add_argument('--loss', type=str, default='MSE', help='loss function')
     parser.add_argument('--lradj', type=str, default='type1', help='adjust learning rate')
     parser.add_argument('--use_amp', action='store_true', help='use automatic mixed precision training', default=False)
     
-    # Multi-modal fusion parameters (hardcoded in MTS_31F model)
-    parser.add_argument('--img_feature_dim', type=int, default=512, help='image feature dimension')
+    # Stage 2 distillation
+    parser.add_argument('--teacher_checkpoint', help='path to the trained MTS_31F checkpoint')
+    parser.add_argument('--kd_type', choices=['cpcd'], default='cpcd')
+    parser.add_argument('--kd_loss_weight', '--lambda2', type=float, default=0.1,
+                        help='CPCD weight (0 disables distillation)')
+    parser.add_argument('--orth_loss_weight', '--lambda3', type=float, default=1.0,
+                        help='student BOP orthogonality weight')
+    parser.add_argument('--temperature', '--tau', type=float, default=0.1, help='CPCD temperature')
+
+    # Multi-modal fusion parameters
+    parser.add_argument('--tors', choices=['student'], default='student')
+    parser.add_argument('--fusion_type', choices=['similarity'], default='similarity')
+    parser.add_argument('--modality_dropout_rate', type=float, default=0.0)
+    parser.add_argument('--img_feature_dim', type=int, default=64,
+                        help='image width after BOP (8 x 8) or 512 for precomputed Folsom features')
     parser.add_argument('--weather_feature_dim', type=int, default=6, help='weather feature dimension')
     
     # GPU
@@ -94,6 +106,10 @@ if __name__ == '__main__':
     parser.add_argument('--trail', type=str, default='1', help="trail number")
 
     args = parser.parse_args()
+    if args.kd_loss_weight < 0 or args.orth_loss_weight < 0 or args.temperature <= 0:
+        parser.error('Loss weights must be nonnegative and temperature must be positive.')
+    if args.is_training and args.kd_loss_weight > 0 and not args.teacher_checkpoint:
+        parser.error('CPCD training requires --teacher_checkpoint. Use --kd_loss_weight 0 to disable CPCD.')
     
     # 设备配置
     if torch.cuda.is_available() and args.use_gpu:
@@ -106,14 +122,15 @@ if __name__ == '__main__':
             args.device = torch.device("cpu")
         print('Using CPU or MPS')
 
+    args.use_gpu = args.device.type != 'cpu'
+    args.gpu_type = args.device.type
     if args.use_gpu and args.use_multi_gpu:
         args.devices = args.devices.replace(' ', '')
         device_ids = args.devices.split(',')
         args.device_ids = [int(id_) for id_ in device_ids]
         args.gpu = args.device_ids[0]
 
-    print('Arguments for Teacher Network Training:')
-    print_args(args)
+    print('Arguments for Student Network Training:', args)
 
     args_img = copy.deepcopy(args)
  
@@ -134,10 +151,8 @@ if __name__ == '__main__':
     args_weather.task_name = 'long_term_forecast'
 
     # 确保主分支（时序）配置正确
-    if args.features == 'MS':
-        args.c_out = 1
-    elif args.features == 'M':
-        args.c_out = 42
+    if args.features in ('M', 'MS'):
+        args.c_out = args.enc_in
     elif args.features == 'S':
         args.enc_in = 1
         args.dec_in = 1
@@ -156,12 +171,12 @@ if __name__ == '__main__':
     print("=" * 50)
 
     if args.task_name != 'long_term_forecast':
-        print("Warning: Teacher network training is designed for long_term_forecast task.")
+        print("Warning: Student network training is designed for long_term_forecast task.")
         print("Setting task_name to 'long_term_forecast'")
         args.task_name = 'long_term_forecast'
 
     # 实验设置
-    Exp = Exp_Long_Term_Forecast
+    from exp.exp_long_term_forecasting_student import Exp_Long_Term_Forecast as Exp
 
     if args.is_training:
         for ii in range(args.itr):

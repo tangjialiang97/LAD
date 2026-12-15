@@ -131,6 +131,13 @@ class SlidingWindowLogicalDailySolarDataset(Dataset):
             print(f"Error: DATA FILE {os.path.join(self.root_path, self.data_path)} NOT FOUND.")
             return
         df_raw_full['timestamp'] = pd.to_datetime(df_raw_full['timestamp'])
+        # A single target still needs both auxiliary streams for CPCD.
+        columns = [c for c in df_raw_full.columns if c != 'timestamp']
+        if self.features == 'S':
+            if self.target not in columns[512:554]:
+                raise ValueError(f"{self.target} is not a Folsom target column")
+            columns = columns[:512] + [self.target] + columns[554:]
+        self.target_end = 513 if self.features == 'S' else 554
         all_logical_day_segments_dfs = self.__assign_logical_date_and_filter(df_raw_full)
 
         if not all_logical_day_segments_dfs:
@@ -139,7 +146,7 @@ class SlidingWindowLogicalDailySolarDataset(Dataset):
 
         num_total_segments = len(all_logical_day_segments_dfs)
         train_end_idx = max(0, int(num_total_segments * 0.7))
-        val_end_idx = train_end_idx + max(0, int(num_total_segments * 0.15))
+        val_end_idx = train_end_idx + max(0, int(num_total_segments * 0.10))
 
         if self.flag == 'train':
             current_segment_dfs = all_logical_day_segments_dfs[:train_end_idx]
@@ -163,26 +170,11 @@ class SlidingWindowLogicalDailySolarDataset(Dataset):
                 train_values_img_list = [] 
                 train_values_ts_list = []  
                 train_values_weather_list = [] 
-                cols_data_for_scale = []
-                
                 for seg_df_scaler in train_dfs_for_scaler:
-                    if self.features == 'M' or self.features == 'MS':
-                        if not cols_data_for_scale:
-                            cols_data_for_scale = [col for col in seg_df_scaler.columns if
-                                                   col not in ['timestamp', 'logical_date_key']]
-                        all_values = seg_df_scaler[cols_data_for_scale].values
-                        
-                        img_values = all_values[:, :512]
-                        ts_values = all_values[:, 512:554]
-                        weather_values = all_values[:, 554:]
-                        
-                        train_values_img_list.append(img_values)
-                        train_values_ts_list.append(ts_values)
-                        train_values_weather_list.append(weather_values)
-                    elif self.features == 'S':
-                        if self.target not in seg_df_scaler.columns: continue
-                        target_values = seg_df_scaler[[self.target]].values
-                        train_values_ts_list.append(target_values)
+                    all_values = seg_df_scaler[columns].values
+                    train_values_img_list.append(all_values[:, :512])
+                    train_values_ts_list.append(all_values[:, 512:self.target_end])
+                    train_values_weather_list.append(all_values[:, self.target_end:])
                         
                 if not train_values_img_list and not train_values_ts_list:
                     print("Warning: NO STANDARDIZED VALUES EXTRACTED FROM TRAINING SEGMENTS. WILL NOT SCALE.")
@@ -202,44 +194,20 @@ class SlidingWindowLogicalDailySolarDataset(Dataset):
                         if all_train_weather_values.size > 0:
                             self.scaler_weather.fit(all_train_weather_values)
 
-        temp_cols_data_names = []  
-        if current_segment_dfs:
-            first_seg_df_for_cols = current_segment_dfs[0]
-            if self.features == 'M' or self.features == 'MS':
-                temp_cols_data_names = [col for col in first_seg_df_for_cols.columns if
-                                        col not in ['timestamp', 'logical_date_key']]
-
         for day_idx, segment_df in enumerate(current_segment_dfs):
             logical_date_key = segment_df['logical_date_key'].iloc[0]
-
-            day_values_orig = None
-            if self.features == 'M' or self.features == 'MS':
-                if not all(col in segment_df.columns for col in temp_cols_data_names):
-                    continue
-                day_values_orig = segment_df[temp_cols_data_names].values
-            elif self.features == 'S':
-                if self.target not in segment_df.columns:
-                    continue
-                day_values_orig = segment_df[[self.target]].values
-
-            if day_values_orig is None: continue
+            day_values_orig = segment_df[columns].values
 
             if np.isnan(day_values_orig).any() or np.isinf(day_values_orig).any():
                 logical_date_key = segment_df['logical_date_key'].iloc[0]
                 print(f"!!! Warning: IN ORIGINAL DATA ON LOGICAL DAY {logical_date_key} CONTAINS NaN/inf!")
 
             if self.scale:
-                if self.features == 'M' or self.features == 'MS':
-                    img_values = day_values_orig[:, :512]
-                    ts_values = day_values_orig[:, 512:554]
-                    weather_values = day_values_orig[:, 554:]
-                    
-                    img_values_processed = self.scaler_img.transform(img_values)
-                    ts_values_processed = self.scaler_ts.transform(ts_values)
-                    weather_values_processed = self.scaler_weather.transform(weather_values)
-                    day_values_processed = np.hstack([img_values_processed, ts_values_processed, weather_values_processed])
-                else:
-                    day_values_processed = self.scaler_ts.transform(day_values_orig)
+                day_values_processed = np.hstack([
+                    self.scaler_img.transform(day_values_orig[:, :512]),
+                    self.scaler_ts.transform(day_values_orig[:, 512:self.target_end]),
+                    self.scaler_weather.transform(day_values_orig[:, self.target_end:]),
+                ])
             else:
                 day_values_processed = day_values_orig
 
@@ -293,10 +261,10 @@ class SlidingWindowLogicalDailySolarDataset(Dataset):
         y = day_specific_data[r_begin:r_end]
         seq_x_img = x[:, :512]    
         seq_y_img = y[:, :512]    
-        seq_x = x[:, 512:554]  
-        seq_y = y[:, 512:554]
-        seq_x_weather = x[:, 554:]
-        seq_y_weather = y[:, 554:]
+        seq_x = x[:, 512:self.target_end]
+        seq_y = y[:, 512:self.target_end]
+        seq_x_weather = x[:, self.target_end:]
+        seq_y_weather = y[:, self.target_end:]
         seq_x_mark = day_specific_stamps[s_begin:s_end]
         seq_y_mark = day_specific_stamps[r_begin:r_end]
 
@@ -309,7 +277,7 @@ class SlidingWindowLogicalDailySolarDataset(Dataset):
         if self.scale and hasattr(self, 'scaler_img') and hasattr(self, 'scaler_ts') and hasattr(self, 'scaler_weather'):
             if data.shape[-1] == 512:
                 return self.scaler_img.inverse_transform(data)
-            elif data.shape[-1] == 42:
+            elif data.shape[-1] == self.target_end - 512:
                 return self.scaler_ts.inverse_transform(data)
             elif data.shape[-1] == 554:
                 img_data = data[..., :512]

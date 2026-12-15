@@ -1,30 +1,22 @@
-from data_provider.data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom, Dataset_M4, PSMSegLoader, \
-    MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader
-from data_provider.data_loader_folsom import SlidingWindowLogicalDailySolarDataset
-from data_provider.data_loader_water import SlidingWindowWaterDataset
-from data_provider.uea import collate_fn
 from torch.utils.data import DataLoader
-
-data_dict = {
-    'ETTh1': Dataset_ETT_hour,
-    'ETTh2': Dataset_ETT_hour,
-    'ETTm1': Dataset_ETT_minute,
-    'ETTm2': Dataset_ETT_minute,
-    'custom': Dataset_Custom,
-    'm4': Dataset_M4,
-    'PSM': PSMSegLoader,
-    'MSL': MSLSegLoader,
-    'SMAP': SMAPSegLoader,
-    'SMD': SMDSegLoader,
-    'SWAT': SWATSegLoader,
-    'UEA': UEAloader,
-    'Folsom': SlidingWindowLogicalDailySolarDataset,
-    'Water': SlidingWindowWaterDataset,
-}
 
 
 def data_provider(args, flag):
-    Data = data_dict[args.data]
+    # Load only the requested dataset. The public release omits some loaders.
+    if args.data == 'Folsom':
+        from data_provider.data_loader_folsom import SlidingWindowLogicalDailySolarDataset as Data
+    elif args.data == 'Water':
+        from data_provider.data_loader_water import SlidingWindowWaterDataset as Data
+    else:
+        from data_provider import data_loader as datasets
+        Data = {
+            'ETTh1': datasets.Dataset_ETT_hour, 'ETTh2': datasets.Dataset_ETT_hour,
+            'ETTm1': datasets.Dataset_ETT_minute, 'ETTm2': datasets.Dataset_ETT_minute,
+            'custom': datasets.Dataset_Custom, 'm4': datasets.Dataset_M4,
+            'PSM': datasets.PSMSegLoader, 'MSL': datasets.MSLSegLoader,
+            'SMAP': datasets.SMAPSegLoader, 'SMD': datasets.SMDSegLoader,
+            'SWAT': datasets.SWATSegLoader, 'UEA': datasets.UEAloader,
+        }[args.data]
     timeenc = 0 if args.embed != 'timeF' else 1
 
     shuffle_flag = False if (flag == 'test' or flag == 'TEST') else True
@@ -49,6 +41,7 @@ def data_provider(args, flag):
             drop_last=drop_last)
         return data_set, data_loader
     elif args.task_name == 'classification':
+        from data_provider.uea import collate_fn
         drop_last = False
         data_set = Data(
             args = args,
@@ -70,7 +63,6 @@ def data_provider(args, flag):
             drop_last = False
 
         if args.data == 'Folsom':
-            Data = data_dict[args.data]
             if flag == 'test':
                 shuffle_flag = False
                 drop_last = True
@@ -97,7 +89,7 @@ def data_provider(args, flag):
                 day_end_time_str="00:15",
                 stride_minutes=10,
                 features=args.features,
-                target='ghi_5min',
+                target=args.target,
                 scale=True,
                 timeenc=0,
                 freq='5t'

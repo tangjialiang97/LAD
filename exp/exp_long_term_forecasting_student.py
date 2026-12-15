@@ -9,8 +9,7 @@ import os
 import time
 import warnings
 import numpy as np
-from utils.dtw_metric import dtw, accelerated_dtw
-from models.utils import loss_function
+from utils.kd import inter_causal_kd
 warnings.filterwarnings('ignore')
 
 
@@ -20,13 +19,25 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         self.args_weather = args_weather
         self.loss_type = args.loss_type
         super(Exp_Long_Term_Forecast, self).__init__(args)
-        
-        self.device = self._acquire_device()
-        
-        models = self._build_model()
-        self.model = models
-        self.model.to(self.device)
+        self.cpcd = inter_causal_kd(temperature=args.temperature)
 
+    def _load_teacher(self):
+        teacher = self.model_dict['MTS_31F'].Model(self.args, self.args_img, self.args_weather)
+        state = torch.load(self.args.teacher_checkpoint, map_location='cpu', weights_only=True)
+        torch.nn.modules.utils.consume_prefix_in_state_dict_if_present(state, 'module.')
+        teacher.load_state_dict(state)
+        return teacher.to(self.device).requires_grad_(False).eval()
+
+    @torch.no_grad()
+    def _teacher_features(self, teacher, x, img_h, img_f, weather_h, weather_f):
+        if x.size(0) < 2:
+            raise ValueError('CPCD requires at least two examples to swap future observations.')
+        # A random cycle has no fixed points. Both modalities use the same donor.
+        order = torch.randperm(x.size(0), device=x.device)
+        donors = torch.empty_like(order)
+        donors[order] = order.roll(1)
+        features = teacher(x, img_h, img_f, weather_h, weather_f, future_indices=donors)[-1]
+        return features.chunk(2, dim=0)
 
     def _build_model(self):
         model = self.model_dict[self.args_img.model].Model(self.args, self.args_img, self.args_weather).float()
@@ -41,14 +52,12 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         return data_set, data_loader
 
     def _select_optimizer(self):
-        model_optim = optim.Adam(self.model.parameters(), lr=self.args.learning_rate)
+        model_optim = optim.Adam(self.model.parameters(), lr=self.args.learning_rate,
+                                 weight_decay=self.args.weight_decay)
         return model_optim
 
     def _select_criterion(self):
-
-        criterion = loss_function
-        
-        return criterion
+        return nn.MSELoss()
  
 
     def vali(self, vali_data, vali_loader, criterion):
@@ -61,13 +70,8 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_x = batch_x.float().to(self.device)
                 batch_y = batch_y.float().to(self.device)
                 batch_x_img = batch_x_img.float().to(self.device)
-                batch_y_img = batch_y_img.float().to(self.device)
                 batch_x_weather = batch_x_weather.float().to(self.device)
-                batch_y_weather = batch_y_weather.float().to(self.device)
-                
-                outputs = self.model(batch_x, batch_x_img, batch_y_img, batch_x_weather, batch_y_weather)
-                
-                loss = criterion(outputs, batch_y, self.model)
+                outputs = self.model(batch_x, batch_x_img, None, batch_x_weather, None)[0]
                 
                 if self.args.data == 'Folsom':
                     f_dim = -42 if self.args.features == 'MS' else 0
@@ -77,10 +81,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 outputs = outputs[:, -self.args.pred_len:, f_dim:]
                 batch_y_target = batch_y[:, -self.args.pred_len:, f_dim:]
 
-                pred = outputs.detach().cpu()
-                true = batch_y_target.detach().cpu()
-
-                total_loss.append(loss.item())
+                total_loss.append(criterion(outputs, batch_y_target).item())
                 
         avg_total_loss = np.average(total_loss)
         
@@ -89,6 +90,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         return avg_total_loss, avg_total_loss
 
     def train(self, setting):
+        teacher = self._load_teacher() if self.args.kd_loss_weight > 0 else None
         train_data, train_loader = self._get_data(flag='train')
         vali_data, vali_loader = self._get_data(flag='val')
         test_data, test_loader = self._get_data(flag='test')
@@ -127,9 +129,14 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 
                 model_optim.zero_grad()
                 
-                outputs = self.model(batch_x, batch_x_img, batch_y_img, batch_x_weather, batch_y_weather)
-                
-                loss = criterion(outputs, batch_y, self.model)
+                outputs, *_, student_feat = self.model(batch_x, batch_x_img, None, batch_x_weather, None)
+                student = self.model.module if isinstance(self.model, nn.DataParallel) else self.model
+                loss = criterion(outputs, batch_y[:, -self.args.pred_len:])
+                loss = loss + self.args.orth_loss_weight * student.bop_img.get_orthogonality_loss()
+                if teacher is not None:
+                    matched, perturbed = self._teacher_features(
+                        teacher, batch_x, batch_x_img, batch_y_img, batch_x_weather, batch_y_weather)
+                    loss = loss + self.args.kd_loss_weight * self.cpcd(student_feat, matched, perturbed)
                 
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
@@ -172,12 +179,11 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         test_data, test_loader = self._get_data(flag='test')
         if test:
             print('loading models')
-            self.model.load_state_dict(torch.load(os.path.join('./checkpoints/' + setting, 'checkpoint.pth')))
+            self.model.load_state_dict(torch.load(os.path.join(self.args.checkpoints, setting, 'checkpoint.pth'),
+                                                  map_location=self.device, weights_only=True))
 
         preds = []
         trues = []
-        criterion = self._select_criterion()
-
         folder_path = './test_results/' + setting + '/'
         if not os.path.exists(folder_path):
             os.makedirs(folder_path)
@@ -189,15 +195,13 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_x = batch_x.float().to(self.device)
                 batch_y = batch_y.float().to(self.device)
                 batch_x_img = batch_x_img.float().to(self.device)
-                batch_y_img = batch_y_img.float().to(self.device)
                 batch_x_weather = batch_x_weather.float().to(self.device)
-                batch_y_weather = batch_y_weather.float().to(self.device)
 
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_img, batch_y_img, batch_x_weather, batch_y_weather)
+                        outputs = self.model(batch_x, batch_x_img, None, batch_x_weather, None)[0]
                 else:
-                    outputs = self.model(batch_x, batch_x_img, batch_y_img, batch_x_weather, batch_y_weather)
+                    outputs = self.model(batch_x, batch_x_img, None, batch_x_weather, None)[0]
 
                 if self.args.data == 'Folsom':
                     f_dim = -42 if self.args.features == 'MS' else 0
@@ -233,6 +237,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
 
         # dtw calculation
         if self.args.use_dtw:
+            from utils.dtw_metric import accelerated_dtw
             dtw_list = []
             manhattan_distance = lambda x, y: np.abs(x - y)
             for i in range(preds.shape[0]):

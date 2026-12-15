@@ -2,11 +2,7 @@ import os
 
 import numpy as np
 import torch
-import matplotlib.pyplot as plt
-import pandas as pd
 import math
-
-plt.switch_backend('agg')
 
 
 def adjust_learning_rate(optimizer, epoch, args):
@@ -36,7 +32,7 @@ class EarlyStopping:
         self.counter = 0
         self.best_score = None
         self.early_stop = False
-        self.val_loss_min = np.Inf
+        self.val_loss_min = np.inf
         self.delta = delta
 
     def __call__(self, val_loss, model, path, model_name='checkpoint.pth'):
@@ -85,6 +81,8 @@ def visual(true, preds=None, name='./pic/test.pdf'):
     """
     Results visualization
     """
+    import matplotlib.pyplot as plt
+    plt.switch_backend('agg')
     plt.figure()
     if preds is not None:
         plt.plot(preds, label='Prediction', linewidth=2)
